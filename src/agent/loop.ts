@@ -24,7 +24,7 @@ import { createProvider, estimateGeminiCost, type InferenceProvider, type Infere
 const MAX_TOOL_CALLS_PER_TURN = 10;
 const MAX_CONSECUTIVE_ERRORS = 5;
 const MAX_IDLE_TURNS = 10;
-const MAX_REPETITIVE_TURNS = 3;
+const MAX_REPETITIVE_TURNS = 10;
 
 export interface AgentLoopOptions {
   identity: AgentIdentity;

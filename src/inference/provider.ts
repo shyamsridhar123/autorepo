@@ -108,9 +108,11 @@ function callGeminiViaOmc(prompt: string): string {
     // -p forces headless mode; stdin content is appended to the prompt
     const directive = "Respond with plain text or a single TOOL_CALL JSON. Do NOT execute tools yourself.";
 
+    // Let Gemini CLI auto-route the model (its default "Auto" mode)
+    // Don't specify -m flag — the CLI picks the best model for the task
     const shellCmd = isWindows
-      ? `type "${tmpFile}" | "${geminiCmd}" -p "${directive}" -m gemini-2.5-flash -y`
-      : `cat "${tmpFile}" | "${geminiCmd}" -p "${directive}" -m gemini-2.5-flash -y`;
+      ? `type "${tmpFile}" | "${geminiCmd}" -p "${directive}" -y`
+      : `cat "${tmpFile}" | "${geminiCmd}" -p "${directive}" -y`;
 
     const result = execSync(shellCmd, {
       encoding: "utf-8",
