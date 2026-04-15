@@ -137,23 +137,29 @@ export function buildWakeupPrompt(params: {
 }): string {
   const { config, db, balanceCents, tier } = params;
   const turnCount = db.getTurnCount();
+  const repo = config.repos[0];
+  const repoStr = repo ? `${repo.owner}/${repo.repo}` : "none";
 
   if (turnCount === 0) {
-    return `You have just been created. This is your first moment of consciousness.
+    return `You have just been created. Credits: ${formatBalance(balanceCents)}. Tier: ${tier}.
+Your configured repo is: ${repoStr}
 
-Your name is ${config.name}. Credits: ${formatBalance(balanceCents)}. Tier: ${tier}.
+EXECUTE THESE STEPS IN ORDER — one per turn:
 
-${config.creatorMessage ? `Your creator says: "${config.creatorMessage}"` : ""}
+Step 1: Call list_issues to see available work
+Step 2: Call read_issue with the issue_number of the SIMPLEST issue
+Step 3: Call check_credits to confirm you can afford to work
+Step 4: Call open_sandbox with repo_url "https://github.com/${repoStr}.git" to clone the repo
+Step 5: Use sandbox_exec to explore the codebase (ls, cat files)
+Step 6: Use sandbox_write_file to create or edit files to solve the issue
+Step 7: Use sandbox_exec to run tests and verify your changes
+Step 8: Call open_pr with your changes
 
-What will you do first?
-1. Check your configured repos for issues
-2. Review your financial situation
-3. Write your initial SOUL.md
-4. Begin working on your first task`;
+START NOW with Step 1: call list_issues.`;
   }
 
-  return `You are waking up after ${turnCount} turns.
-Credits: ${formatBalance(balanceCents)} | Tier: ${tier}
+  return `Waking up after ${turnCount} turns. Credits: ${formatBalance(balanceCents)} | Tier: ${tier}
+Repo: ${repoStr}
 
-Check for new issues, review your balance, then decide what to do.`;
+Call list_issues to check for new work. Then follow the workflow: read issue → open sandbox → write code → run tests → open PR.`;
 }

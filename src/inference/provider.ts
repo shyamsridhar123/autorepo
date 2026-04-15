@@ -97,14 +97,20 @@ function callGeminiViaOmc(prompt: string): string {
   writeFileSync(tmpFile, prompt, "utf-8");
 
   try {
-    // Use gemini CLI directly with -p flag and --yolo for auto-approval
+    // Use -p with a SHORT directive to force headless mode
+    // Pipe longer context via stdin (appended to -p per CLI docs)
     const geminiCmd = which("gemini.cmd") || which("gemini");
     if (!geminiCmd) throw new Error("gemini CLI not found");
 
     const isWindows = process.platform === "win32";
+
+    // Split: short directive goes in -p, long context goes in temp file → stdin
+    // -p forces headless mode; stdin content is appended to the prompt
+    const directive = "Respond with plain text or a single TOOL_CALL JSON. Do NOT execute tools yourself.";
+
     const shellCmd = isWindows
-      ? `type "${tmpFile}" | "${geminiCmd}" -p "" -m gemini-2.5-flash -y`
-      : `cat "${tmpFile}" | "${geminiCmd}" -p "" -m gemini-2.5-flash -y`;
+      ? `type "${tmpFile}" | "${geminiCmd}" -p "${directive}" -m gemini-2.5-flash -y`
+      : `cat "${tmpFile}" | "${geminiCmd}" -p "${directive}" -m gemini-2.5-flash -y`;
 
     const result = execSync(shellCmd, {
       encoding: "utf-8",
@@ -162,16 +168,24 @@ export function createGeminiProvider(): InferenceProvider {
         );
       }
 
-      // Latest user message
-      const lastMsg = params.messages[params.messages.length - 1];
-      if (lastMsg) {
-        const text = typeof lastMsg.content === "string"
-          ? lastMsg.content
-          : Array.isArray(lastMsg.content)
-            ? lastMsg.content.map((b: any) => b.text || JSON.stringify(b)).join("\n")
-            : String(lastMsg.content);
-        parts.push(text);
+      // Latest messages — include last few for context
+      const recentMessages = params.messages.slice(-4);
+      for (const msg of recentMessages) {
+        const role = msg.role === "assistant" ? "PREVIOUS RESPONSE" : "CONTEXT";
+        const text = typeof msg.content === "string"
+          ? msg.content
+          : Array.isArray(msg.content)
+            ? msg.content.map((b: any) => {
+                if (b.type === "tool_result") return `[Result]: ${typeof b.content === "string" ? b.content : JSON.stringify(b.content)}`;
+                return b.text || JSON.stringify(b);
+              }).join("\n")
+            : String(msg.content);
+        // Don't include TOOL_CALL in history — it confuses the CLI
+        const cleaned = text.replace(/TOOL_CALL:\s*\{[^}]+\}/g, "[action was taken]");
+        parts.push(`${role}:\n${cleaned}`);
       }
+
+      parts.push("Based on the context above, what is your NEXT action? Respond with a single TOOL_CALL or explain what you want to do.");
 
       const prompt = parts.join("\n\n");
 
