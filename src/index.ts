@@ -24,15 +24,7 @@ function getGhAuthToken(): string {
 }
 
 function loadConfig(): AgentConfig {
-  // Try loading from config file
-  const configPath = path.join(process.cwd(), "autorepo.config.json");
-  if (fs.existsSync(configPath)) {
-    const raw = fs.readFileSync(configPath, "utf-8");
-    return JSON.parse(raw);
-  }
-
-  // Fall back to environment variables
-  return {
+  const defaults: AgentConfig = {
     name: process.env.AUTOREPO_NAME || "autorepo-agent",
     genesisPrompt: process.env.AUTOREPO_GENESIS || "You are a code agent. Find issues, write code, open PRs.",
     creatorMessage: process.env.AUTOREPO_CREATOR_MESSAGE,
@@ -47,6 +39,19 @@ function loadConfig(): AgentConfig {
     maxToolCallsPerTurn: parseInt(process.env.AUTOREPO_MAX_TOOLS || "10", 10),
     repos: parseRepos(process.env.AUTOREPO_REPOS),
   };
+
+  // Merge with config file (file values override defaults, env vars override file)
+  const configPath = path.join(process.cwd(), "autorepo.config.json");
+  if (fs.existsSync(configPath)) {
+    const fileConfig = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+    return { ...defaults, ...fileConfig,
+      // Env vars always win for secrets
+      anthropicApiKey: defaults.anthropicApiKey || fileConfig.anthropicApiKey || "",
+      githubToken: defaults.githubToken || fileConfig.githubToken || "",
+    };
+  }
+
+  return defaults;
 }
 
 function parseRepos(envValue?: string): AgentConfig["repos"] {

@@ -7,5 +7,12 @@
   "maxTurnsPerCycle": 25,
   "maxToolCallsPerTurn": 10,
   "e2bApiKey": "local",
-  "repos": []
+  "repos": [
+    {
+      "owner": "shyamsridhar123",
+      "repo": "autorepo",
+      "issueLabel": "autorepo",
+      "baseBranch": "main"
+    }
+  ]
 }
