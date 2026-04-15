@@ -22,8 +22,12 @@ export function createBuiltinTools(cfg: { githubToken: string; e2bApiKey: string
       description: "List open GitHub issues with the autorepo label",
       category: "github",
       parameters: { type: "object", properties: { owner: { type: "string" }, repo: { type: "string" }, label: { type: "string" } }, required: ["owner", "repo"] },
-      async execute(args, _ctx) {
-        const issues = await github.fetchIssues({ owner: args.owner as string, repo: args.repo as string, issueLabel: (args.label as string) || "autorepo", baseBranch: "main" });
+      async execute(args, ctx) {
+        const owner = (args.owner as string) || ctx.config.repos[0]?.owner || "";
+        const repo = (args.repo as string) || ctx.config.repos[0]?.repo || "";
+        const label = (args.label as string) || ctx.config.repos[0]?.issueLabel || "autorepo";
+        if (!owner || !repo) return "Error: No repo configured. Set repos in autorepo.config.json.";
+        const issues = await github.fetchIssues({ owner, repo, issueLabel: label, baseBranch: "main" });
         if (issues.length === 0) return "No open issues found.";
         return issues.map((i) => `#${i.number}: ${i.title}\n  ${i.url}\n  ${i.body.slice(0, 200)}`).join("\n\n");
       },
@@ -33,8 +37,11 @@ export function createBuiltinTools(cfg: { githubToken: string; e2bApiKey: string
       description: "Read a specific GitHub issue",
       category: "github",
       parameters: { type: "object", properties: { owner: { type: "string" }, repo: { type: "string" }, issue_number: { type: "number" } }, required: ["owner", "repo", "issue_number"] },
-      async execute(args) {
-        const issue = await github.getIssue(args.owner as string, args.repo as string, args.issue_number as number);
+      async execute(args, ctx) {
+        const owner = (args.owner as string) || ctx.config.repos[0]?.owner || "";
+        const repo = (args.repo as string) || ctx.config.repos[0]?.repo || "";
+        if (!owner || !repo) return "Error: No repo configured.";
+        const issue = await github.getIssue(owner, repo, args.issue_number as number);
         return `Issue #${issue.number}: ${issue.title}\nLabels: ${issue.labels.join(", ")}\n\n${issue.body}`;
       },
     },

@@ -148,7 +148,12 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<void> {
         id: ulid(),
         timestamp: new Date().toISOString(),
         state: db.getAgentState(),
-        input: conversationHistory[conversationHistory.length - 1]?.content as string,
+        input: (() => {
+          const last = conversationHistory[conversationHistory.length - 1]?.content;
+          if (typeof last === "string") return last;
+          if (Array.isArray(last)) return JSON.stringify(last);
+          return String(last ?? "");
+        })(),
         inputSource: "self",
         thinking,
         toolCalls: [],

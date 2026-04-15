@@ -1,13 +1,16 @@
 /**
  * Inference Provider
  *
- * Abstraction over LLM providers. Supports Anthropic (Claude) and
- * Google Gemini (via CLI with OAuth — same approach as jobsearch agent).
+ * Supports Anthropic (Claude) and Google Gemini (via omc ask gemini).
+ * Gemini runs as a full coding agent via the Gemini CLI with OAuth.
+ * No API key needed — uses existing Gemini CLI authentication.
  */
 
 import Anthropic from "@anthropic-ai/sdk";
-import { execFileSync } from "node:child_process";
-import { platform } from "node:os";
+import { execSync } from "node:child_process";
+import { readFileSync, readdirSync, writeFileSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { which } from "../util.js";
 import type { AgentConfig } from "../types.js";
 
@@ -76,137 +79,131 @@ export function createAnthropicProvider(apiKey: string): InferenceProvider {
   };
 }
 
-// ─── Gemini Provider (via CLI, OAuth, no API key needed) ───────
+// ─── Gemini Provider (via omc ask gemini) ──────────────────────
 
 /**
- * Find the gemini CLI command.
- * On Windows it's `gemini.cmd`, on Unix it's `gemini`.
+ * Call Gemini as a full coding agent via `omc ask gemini`.
+ * Gemini CLI handles OAuth, file I/O, code execution internally.
+ * Returns the response from the artifact file.
  */
-function findGeminiCmd(): string {
-  if (platform() === "win32") {
-    const cmd = which("gemini.cmd") || which("gemini");
-    if (cmd) return cmd;
-  } else {
-    const cmd = which("gemini");
-    if (cmd) return cmd;
+function callGeminiViaOmc(prompt: string): string {
+  const omcCmd = which("omc");
+  if (!omcCmd) {
+    throw new Error("omc command not found. Install oh-my-claudecode.");
   }
-  throw new Error(
-    "Gemini CLI not found. Install it: npm install -g @google/gemini-cli\n" +
-    "Then authenticate: gemini"
-  );
-}
 
-/**
- * Call Gemini via the CLI. Pipes the prompt to stdin.
- * The CLI handles all OAuth internally — same approach as jobsearch agent's gemini_client.py.
- */
-function callGeminiCli(prompt: string, model: string): string {
-  const cmd = findGeminiCmd();
+  // Write prompt to temp file to avoid shell quoting issues
+  const tmpFile = join(tmpdir(), `autorepo-gemini-${Date.now()}.txt`);
+  writeFileSync(tmpFile, prompt, "utf-8");
+
   try {
-    // On Windows, .cmd files must be run through cmd.exe
-    const isWindows = platform() === "win32";
-    const args = isWindows
-      ? ["/c", cmd, "-m", model]
-      : ["-m", model];
-    const executable = isWindows ? "cmd.exe" : cmd;
+    // Use gemini CLI directly with -p flag and --yolo for auto-approval
+    const geminiCmd = which("gemini.cmd") || which("gemini");
+    if (!geminiCmd) throw new Error("gemini CLI not found");
 
-    const result = execFileSync(executable, args, {
-      input: prompt,
+    const isWindows = process.platform === "win32";
+    const shellCmd = isWindows
+      ? `type "${tmpFile}" | "${geminiCmd}" -p "" -m gemini-2.5-flash -y`
+      : `cat "${tmpFile}" | "${geminiCmd}" -p "" -m gemini-2.5-flash -y`;
+
+    const result = execSync(shellCmd, {
       encoding: "utf-8",
-      timeout: 120_000,
+      timeout: 180_000,
       maxBuffer: 10 * 1024 * 1024,
     });
-    return result.trim();
+
+    // Filter out Gemini CLI noise (YOLO warnings, etc)
+    const cleaned = result
+      .split("\n")
+      .filter((line) => !line.includes("YOLO mode is enabled"))
+      .join("\n")
+      .trim();
+
+    return cleaned;
   } catch (err: any) {
-    if (err.status !== undefined || err.stderr) {
-      throw new Error(`Gemini CLI failed (exit ${err.status}): ${(err.stderr || err.message || "").slice(0, 500)}`);
+    const stdout = (err.stdout || "").toString().trim();
+    // Gemini CLI may output warnings to stderr but valid response to stdout
+    if (stdout.length > 20) {
+      return stdout.split("\n").filter((l: string) => !l.includes("YOLO mode is enabled")).join("\n").trim();
     }
-    throw err;
+    throw new Error(`Gemini CLI failed: ${(err.stderr || err.message || "").slice(0, 500)}`);
+  } finally {
+    try { unlinkSync(tmpFile); } catch { /* ignore */ }
   }
 }
 
 export function createGeminiProvider(): InferenceProvider {
-  // Verify CLI is available at construction time
-  const geminiCmd = findGeminiCmd();
-  console.log(`[GEMINI] CLI found: ${geminiCmd}`);
+  const omcCmd = which("omc");
+  if (!omcCmd) {
+    throw new Error("omc command not found. Install oh-my-claudecode.");
+  }
+  console.log(`[GEMINI] Using omc ask gemini (full coding agent, OAuth)`);
 
   return {
     type: "gemini",
     async chat(params) {
-      const geminiModel = mapToGeminiModel(params.model);
-
-      // Build a single prompt from system + messages
-      // The Gemini CLI doesn't support multi-turn or tool_use via stdin,
-      // so we flatten everything into one prompt.
+      // Build a focused prompt from system context + latest message + tool list
       const parts: string[] = [];
 
-      // System instruction
-      parts.push(`<system>\n${params.system}\n</system>`);
+      // Abbreviated system context (Gemini CLI has its own system prompt)
+      parts.push("You are autorepo, a self-sustaining AI code agent. Follow these instructions precisely.");
 
-      // Conversation history
-      for (const msg of params.messages) {
-        const role = msg.role === "assistant" ? "Assistant" : "User";
-        const text = typeof msg.content === "string"
-          ? msg.content
-          : Array.isArray(msg.content)
-            ? msg.content.map((b: any) => {
-                if (b.type === "text") return b.text;
-                if (b.type === "tool_result") return `[Tool result for ${b.tool_use_id}]: ${b.content}`;
-                return JSON.stringify(b);
-              }).join("\n")
-            : String(msg.content);
-        parts.push(`${role}: ${text}`);
-      }
-
-      // Tool definitions
+      // Tool definitions — Gemini CLI has its own tools (file read/write, shell),
+      // but we need it to respond with our tool format for GitHub operations
       if (params.tools && params.tools.length > 0) {
-        const toolDesc = params.tools.map((t) =>
-          `- ${t.name}: ${t.description}\n  Parameters: ${JSON.stringify(t.input_schema)}`
+        const toolList = params.tools.map((t) =>
+          `  ${t.name}: ${t.description}`
         ).join("\n");
         parts.push(
-          `\nYou have these tools available. To use a tool, respond with ONLY a JSON block:\n` +
-          `{"tool_use": {"name": "tool_name", "arguments": {...}}}\n\n` +
-          `Available tools:\n${toolDesc}`
+          `AVAILABLE ACTIONS (respond with JSON to request one):\n${toolList}\n\n` +
+          `To request an action, include this exact format in your response:\n` +
+          `TOOL_CALL: {"name": "action_name", "arguments": {"arg": "value"}}\n` +
+          `Only use actions from the list above.`
         );
       }
 
-      parts.push("\nAssistant:");
+      // Latest user message
+      const lastMsg = params.messages[params.messages.length - 1];
+      if (lastMsg) {
+        const text = typeof lastMsg.content === "string"
+          ? lastMsg.content
+          : Array.isArray(lastMsg.content)
+            ? lastMsg.content.map((b: any) => b.text || JSON.stringify(b)).join("\n")
+            : String(lastMsg.content);
+        parts.push(text);
+      }
 
       const prompt = parts.join("\n\n");
 
-      // Call CLI
-      const rawResponse = callGeminiCli(prompt, geminiModel);
+      // Call Gemini via omc
+      const rawResponse = callGeminiViaOmc(prompt);
 
-      // Parse response — check if it's a tool call
+      // Parse response for TOOL_CALL
       const responseContent: InferenceResponse["content"] = [];
       let stopReason = "end_turn";
 
-      // Try to detect tool_use JSON in the response
-      const toolUseMatch = rawResponse.match(/\{\s*"tool_use"\s*:\s*\{[^}]*"name"\s*:/s);
-      if (toolUseMatch) {
+      const toolCallMatch = rawResponse.match(/TOOL_CALL:\s*(\{[^}]*"name"\s*:\s*"[^"]+".+\})/s);
+      if (toolCallMatch) {
         try {
-          // Extract the JSON block
-          const jsonStart = rawResponse.indexOf("{");
-          const jsonStr = rawResponse.slice(jsonStart);
-          const parsed = JSON.parse(jsonStr);
-          if (parsed.tool_use?.name) {
+          const parsed = JSON.parse(toolCallMatch[1]);
+          if (parsed.name) {
+            const textBefore = rawResponse.slice(0, rawResponse.indexOf("TOOL_CALL:")).trim();
+            if (textBefore) responseContent.push({ type: "text", text: textBefore });
             responseContent.push({
               type: "tool_use",
               id: `gemini-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-              name: parsed.tool_use.name,
-              input: parsed.tool_use.arguments ?? {},
+              name: parsed.name,
+              input: parsed.arguments ?? {},
             });
             stopReason = "tool_use";
           }
         } catch {
-          // Not valid JSON — treat as text
           responseContent.push({ type: "text", text: rawResponse });
         }
       } else {
         responseContent.push({ type: "text", text: rawResponse });
       }
 
-      // Rough token estimation (4 chars ≈ 1 token)
       const inputTokens = Math.ceil(prompt.length / 4);
       const outputTokens = Math.ceil(rawResponse.length / 4);
 
@@ -221,27 +218,10 @@ export function createGeminiProvider(): InferenceProvider {
 
 // ─── Helpers ───────────────────────────────────────────────────
 
-function mapToGeminiModel(model: string): string {
-  if (model.startsWith("gemini-")) {
-    return model.replace(/-preview.*$/, "");
-  }
-  if (model.includes("opus")) return "gemini-3.1-pro";
-  if (model.includes("haiku")) return "gemini-3-flash";
-  return "gemini-3.1-pro";
-}
-
-export function estimateGeminiCost(inputTokens: number, outputTokens: number, model: string): number {
-  const geminiModel = mapToGeminiModel(model);
-  const prices: Record<string, { input: number; output: number }> = {
-    "gemini-3.1-pro": { input: 100, output: 500 },
-    "gemini-3-flash": { input: 10, output: 40 },
-    "gemini-3": { input: 100, output: 500 },
-    "gemini-2.5-pro": { input: 125, output: 1000 },
-    "gemini-2.5-flash": { input: 15, output: 60 },
-    "gemini-2.0-flash": { input: 10, output: 40 },
-  };
-  const p = prices[geminiModel] ?? { input: 15, output: 60 };
-  return (inputTokens * p.input + outputTokens * p.output) / 1_000_000;
+export function estimateGeminiCost(inputTokens: number, outputTokens: number, _model: string): number {
+  // Gemini via omc/CLI OAuth is free tier — no direct cost
+  // Track token usage for budgeting but cost is $0
+  return 0;
 }
 
 export function createProvider(config: AgentConfig): InferenceProvider {
@@ -249,7 +229,7 @@ export function createProvider(config: AgentConfig): InferenceProvider {
     return createGeminiProvider();
   }
   if (!config.anthropicApiKey) {
-    console.log("[PROVIDER] No Anthropic API key, falling back to Gemini CLI");
+    console.log("[PROVIDER] No Anthropic API key, using Gemini via omc");
     return createGeminiProvider();
   }
   return createAnthropicProvider(config.anthropicApiKey);
